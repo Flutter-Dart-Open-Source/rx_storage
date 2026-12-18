@@ -7,6 +7,37 @@ import '../fake_storage.dart';
 
 void main() {
   group('RxStorage lifecycle', () {
+    test('refresh invalidates all observers without logging key changes',
+        () async {
+      final adapter = FakeStorage(<String, Object?>{'count': 1});
+      final logger = _RecordingLogger();
+      final storage = _RefreshingRxStorage(adapter, logger);
+      addTearDown(storage.dispose);
+
+      final missing = StreamIterator(
+          storage.observe<int>('missing', (raw) => raw as int? ?? 42));
+      final entries = StreamIterator(storage.observeAll((_, raw) => raw));
+      addTearDown(missing.cancel);
+      addTearDown(entries.cancel);
+
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+      expect(await entries.moveNext(), isTrue);
+      expect(entries.current, <String, Object?>{'count': 1});
+
+      adapter.map = <String, Object?>{'count': 2};
+      await storage.refresh();
+
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+      expect(await entries.moveNext(), isTrue);
+      expect(entries.current, <String, Object?>{'count': 2});
+      expect(logger.events.whereType<OnDataStreamEvent<String, void>>(),
+          hasLength(2));
+      expect(
+          logger.events.whereType<KeysChangedEvent<String, void>>(), isEmpty);
+    });
+
     test('cancel stops delivery while a started decoder finishes', () async {
       final storage = RxStorage<String, void>(InMemoryStorage<String>());
       addTearDown(storage.dispose);
@@ -298,6 +329,19 @@ void main() {
       });
     }
   });
+}
+
+final class _RefreshingRxStorage
+    extends RealRxStorage<String, void, FakeStorage> {
+  _RefreshingRxStorage(super.storageOrFuture, super.logger);
+
+  Future<void> refresh() async {
+    await useStorageWithHandlers(
+      (storage) => storage.reload(),
+      (_, __) => sendChange(null),
+      null,
+    );
+  }
 }
 
 final class _ControlledReloadStorage extends FakeStorage {
