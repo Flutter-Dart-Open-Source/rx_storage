@@ -214,7 +214,7 @@ base class RealRxStorage<Key extends Object, Options,
 
     try {
       _changesSubject.add((
-        keys: keys?.toSet(),
+        keys: keys == null ? null : Set.unmodifiable(keys),
         diagnostics:
             diagnostics == null ? null : List.unmodifiable(diagnostics),
       ));
