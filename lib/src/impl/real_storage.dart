@@ -409,8 +409,8 @@ base class RealRxStorage<Key extends Object, Options,
     assert(_debugAssertNotDisposed());
 
     final stream = _changesSubject
-        .where((change) => change.keys?.contains(key) ?? true)
         .toSingleSubscriptionStream()
+        .where((change) => change.keys?.contains(key) ?? true)
         .mapTo<void>(null)
         .startWith(null)
         .asyncMap((_) => _useStorage((s) => s.read<T>(key, decoder, options)));
