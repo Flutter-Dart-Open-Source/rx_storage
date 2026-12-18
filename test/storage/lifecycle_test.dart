@@ -338,7 +338,7 @@ final class _RefreshingRxStorage
   Future<void> refresh() async {
     await useStorageWithHandlers(
       (storage) => storage.reload(),
-      (_, __) => sendChange(null),
+      (_, __) => sendChange(keys: null, diagnostics: null),
       null,
     );
   }

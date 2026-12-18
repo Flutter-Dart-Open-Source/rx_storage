@@ -5,9 +5,9 @@
   and clear can now emit the decoder's default for a missing key. Each listener
   reads independently, so rapid mutations can skip intermediate values and
   report the latest state more than once.
-- Subclasses that refresh their adapter can call `sendChange(null)` to invalidate
-  every observer without a `KeysChangedEvent`. To retain diagnostic values while
-  invalidating every key, pass the diagnostic map with `allKeys: true`.
+- **Breaking for subclasses**: `sendChange()` takes required named `keys` and
+  `diagnostics` arguments. Use `keys: null` to invalidate every key and
+  `diagnostics: null` to skip the `KeysChangedEvent`.
 
 ## 4.0.0 - Oct 23, 2026
 

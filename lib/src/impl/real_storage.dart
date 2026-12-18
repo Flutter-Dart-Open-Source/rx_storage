@@ -22,7 +22,7 @@ base class RealRxStorage<Key extends Object, Options,
 
   /// Null keys invalidate every observer. Diagnostics are only for logging.
   final _changesSubject = PublishSubject<
-      ({Set<Key>? keys, Map<Key, KeyAndValue<Key, Object?>>? diagnostics})>();
+      ({Set<Key>? keys, List<KeyAndValue<Key, Object?>>? diagnostics})>();
 
   /// Write queue.
   /// Basic lock mechanism to prevent concurrent access to asynchronous code.
@@ -78,7 +78,7 @@ base class RealRxStorage<Key extends Object, Options,
     _changesSubject
         .mapNotNull((change) => change.diagnostics)
         .map<RxStorageLoggerEvent<Key, Options>>(
-            (map) => KeysChangedEvent(map.toListOfKeyAndValues()))
+            (diagnostics) => KeysChangedEvent(diagnostics))
         .listen(_loggerEventController!.add)
         .disposedBy(_bag);
   }
@@ -148,7 +148,7 @@ base class RealRxStorage<Key extends Object, Options,
       (_, __) {
         final keyAndValue = KeyAndValue(key, value, T);
 
-        sendChange({key: keyAndValue});
+        sendChange(keys: [key], diagnostics: [keyAndValue]);
 
         if (_isLogEnabled) {
           _publishLog(WriteSuccessEvent(keyAndValue, options));
@@ -198,22 +198,25 @@ base class RealRxStorage<Key extends Object, Options,
     }
   }
 
-  /// Invalidates the keys in [changes], or all keys if [allKeys] is true.
+  /// Invalidates [keys]. Pass null to invalidate all keys.
   ///
-  /// A null [changes] invalidates all keys without a [KeysChangedEvent].
-  /// Values in [changes] are diagnostic payloads and never reach decoders.
+  /// Pass [diagnostics] to include them in a [KeysChangedEvent], or null
+  /// to skip that event. Observers read their values from storage.
   @protected
   @nonVirtual
-  void sendChange(Map<Key, KeyAndValue<Key, Object?>>? changes,
-      {bool allKeys = false}) {
+  void sendChange({
+    required Iterable<Key>? keys,
+    required List<KeyAndValue<Key, Object?>>? diagnostics,
+  }) {
     if (_isDisposing) {
       return;
     }
 
     try {
       _changesSubject.add((
-        keys: allKeys || changes == null ? null : changes.keys.toSet(),
-        diagnostics: changes,
+        keys: keys?.toSet(),
+        diagnostics:
+            diagnostics == null ? null : List.unmodifiable(diagnostics),
       ));
     } on StateError {
       assert(_debugAssertNotDisposed());
@@ -312,8 +315,8 @@ base class RealRxStorage<Key extends Object, Options,
         (s) => s.clear(options),
         (_, __) {
           sendChange(
-            {for (final k in keys) k: KeyAndValue(k, null, Null)},
-            allKeys: true,
+            keys: null,
+            diagnostics: [for (final key in keys) KeyAndValue(key, null, Null)],
           );
 
           if (_isLogEnabled) {
@@ -338,7 +341,7 @@ base class RealRxStorage<Key extends Object, Options,
       return useStorageWithHandlers(
         (s) => s.remove(key, options),
         (_, __) {
-          sendChange({key: KeyAndValue(key, null, Null)});
+          sendChange(keys: [key], diagnostics: [KeyAndValue(key, null, Null)]);
 
           if (_isLogEnabled) {
             _publishLog(RemoveSuccessEvent(key, options));
