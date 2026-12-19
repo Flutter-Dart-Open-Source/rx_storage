@@ -344,6 +344,53 @@ void main() {
     });
   });
 
+  test('observe reads independently for each subscriber with its own options',
+      () async {
+    const key = 'counter';
+    final adapter = _ReadTrackingStorage();
+    final storage = RxStorage<String, String>(adapter);
+    addTearDown(storage.dispose);
+    await storage.write<int>(key, 0, (value) => value);
+
+    final slowStarted = Completer<void>();
+    final releaseSlow = Completer<void>();
+    addTearDown(() {
+      if (!releaseSlow.isCompleted) releaseSlow.complete();
+    });
+    final slowOutput = expectLater(
+      storage.observe<int>(key, (raw) async {
+        if (raw == 0) {
+          slowStarted.complete();
+          await releaseSlow.future;
+        }
+        return raw as int?;
+      }, 'slow'),
+      emitsInOrder(<Object?>[0, 2, 2, emitsDone]),
+    );
+    await slowStarted.future;
+
+    final fast =
+        StreamIterator(storage.observe<int>(key, (raw) => raw as int?, 'fast'));
+    addTearDown(fast.cancel);
+    expect(await fast.moveNext(), isTrue);
+    expect(fast.current, 0);
+
+    for (final value in <int>[1, 2]) {
+      await storage.write<int>(key, value, (value) => value);
+      expect(await fast.moveNext(), isTrue);
+      expect(fast.current, value);
+    }
+    expect(adapter.readOptions, <String>['slow', 'fast', 'fast', 'fast']);
+
+    final fastDone = fast.moveNext();
+    releaseSlow.complete();
+    await storage.dispose();
+    expect(await fastDone, isFalse);
+    await slowOutput;
+    expect(adapter.readOptions,
+        <String>['slow', 'fast', 'fast', 'fast', 'slow', 'slow']);
+  });
+
   test('disposing the wrapper closes streams and preserves adapter entries',
       () async {
     final adapter = InMemoryStorage<String>();
@@ -356,6 +403,39 @@ void main() {
     );
     expect(await adapter.read<int>('key', (raw) => raw as int?), 42);
   });
+}
+
+final class _ReadTrackingStorage implements Storage<String, String> {
+  final _storage = InMemoryStorage<String>();
+  final readOptions = <String?>[];
+
+  @override
+  Future<T?> read<T extends Object>(String key, Decoder<T?> decoder,
+      [String? options]) {
+    readOptions.add(options);
+    return _storage.read(key, decoder);
+  }
+
+  @override
+  Future<bool> containsKey(String key, [String? options]) =>
+      _storage.containsKey(key);
+
+  @override
+  Future<Map<String, Object?>> readAll(EntryDecoder<String> decoder,
+          [String? options]) =>
+      _storage.readAll(decoder);
+
+  @override
+  Future<void> clear([String? options]) => _storage.clear();
+
+  @override
+  Future<void> remove(String key, [String? options]) => _storage.remove(key);
+
+  @override
+  Future<void> write<T extends Object>(
+          String key, T? value, Encoder<T?> encoder,
+          [String? options]) =>
+      _storage.write(key, value, encoder);
 }
 
 Future<void> _expectChanges<T>(Stream<T> stream, Iterable<Object?> expected,
