@@ -54,6 +54,8 @@ void main() {
 
       adapter.map = <String, Object?>{'count': 2};
       await storage.reload();
+      // Reload queues diagnostics on an asynchronous stream.
+      await Future<void>(() {});
 
       final diagnostics =
           logger.events.whereType<KeysChangedEvent<String, void>>().single;
