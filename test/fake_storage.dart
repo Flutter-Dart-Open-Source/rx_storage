@@ -154,7 +154,7 @@ final class FakeRxStorage extends RealRxStorage<String, void, StringKeyStorage>
         (value, _) {
           final changes = computeMap(before, value);
           sendChange(
-            keys: changes.keys,
+            keys: null,
             diagnostics: changes.toListOfKeyAndValues(),
           );
           logIfEnabled(() => ReloadSuccessEvent(value));

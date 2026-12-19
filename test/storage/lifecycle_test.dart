@@ -38,6 +38,36 @@ void main() {
           logger.events.whereType<KeysChangedEvent<String, void>>(), isEmpty);
     });
 
+    test('reload rereads missing keys and retains change diagnostics',
+        () async {
+      final adapter =
+          FakeStorage(<String, Object?>{'count': 1, 'removed': true});
+      final logger = _RecordingReloadLogger();
+      final storage = FakeRxStorage(adapter, logger);
+      addTearDown(storage.dispose);
+
+      final missing = StreamIterator(
+          storage.observe<int>('missing', (raw) => raw as int? ?? 42));
+      addTearDown(missing.cancel);
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+
+      adapter.map = <String, Object?>{'count': 2};
+      await storage.reload();
+
+      final diagnostics =
+          logger.events.whereType<KeysChangedEvent<String, void>>().single;
+      expect(
+        {for (final entry in diagnostics.keyAndValues) entry.key: entry.value},
+        <String, Object?>{'count': 2, 'removed': null},
+      );
+
+      final next = missing.moveNext();
+      await storage.dispose();
+      expect(await next, isTrue);
+      expect(missing.current, 42);
+    });
+
     test('cancel stops delivery while a started decoder finishes', () async {
       final storage = RxStorage<String, void>(InMemoryStorage<String>());
       addTearDown(storage.dispose);
