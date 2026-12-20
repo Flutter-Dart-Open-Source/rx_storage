@@ -84,18 +84,28 @@ Direct adapter changes and changes through other wrappers are not observed.
 
 ### 2.1. Observe one key
 
-`observe(key, decoder)` reads and decodes the key on subscription and after a
-successful write, update, or removal of that key. A successful clear triggers
-a read for every observed key, including missing keys.
+`observe(key, decoder)` reads storage with the listener's decoder and options
+each time one of these triggers applies.
 
-- Each subscription reads independently and processes notifications in order.
-  A read can see a newer write than the one that triggered it, so intermediate
-  values can be skipped and the same value can repeat. Use `.distinct()` to skip
+| Trigger | Who reads the key |
+| --- | --- |
+| Listener subscribes | The new listener |
+| `write()` or `update()` succeeds | Each listener for that key |
+| `remove()` succeeds | Each listener for that key |
+| `clear()` succeeds | Every key listener, including listeners for missing keys |
+
+The decoder receives `null` for both missing keys and stored nulls, including
+after removal. It can supply a default.
+
+- Use `containsKey()` to distinguish a missing key from a stored null, if the adapter retains nulls.
+- Read and decoding failures become stream errors. Mutations complete
+  independently of listener reads and decoding.
+- Each listener reads independently and processes notifications in order.
+  Reads reflect storage when they run, so a listener can skip intermediate
+  values or emit the same value more than once. Use `.distinct()` to skip
   equal consecutive values.
-- The decoder receives `null` for both missing keys and stored nulls, including
-  after removal. Use `containsKey()` when you need to tell them apart.
-- Read and decoding failures become stream errors. A successful write does not
-  wait for the subscribers' reads or decoders.
+
+<img src="screenshots/stream-timeline.png" width="720" alt="Observing K1 reads and decodes on subscription, after a successful write to K1, and after clear. The unrelated K2 write appears only on the trigger timeline." />
 
 ### 2.2. Observe all entries
 
@@ -141,20 +151,27 @@ The queue excludes reads, `clear()`, other keys, direct adapter access, and othe
 wrappers. It provides no multi-key transactions. `update()` is experimental.
 
 Await required writes before `dispose()`. Pending tasks fail with `StateError`.
-Started mutations can finish without further notifications or logs. Existing
-observers can drain buffered notifications. Cancel a subscription to stop
-delivery. Repeated disposal shares one result and runs external cleanup at
-most once. Stored data and adapter resources remain.
+Started operations can finish without further notifications or logs. Repeated
+disposal shares one result and runs external cleanup at most once. Stored data
+and adapter resources remain. Do not use the wrapper afterward.
+
+Existing listeners can drain buffered notifications and finish pending reads.
+Cancel a subscription to stop delivery. Reads and decoders already running
+can still finish.
 
 ## 5. Migration
 
 ### From 4.x to 5.0.0
 
-Review per-key decoders for both stored values and missing keys. The decoder
-now runs after every relevant notification, so removal can emit a default.
-Await the mutation's future when you need to confirm it succeeded. If a
-consumer needs every mutation input, record it in the code that performs
-the write.
+`observe()` now rereads storage after each relevant notification. Review
+decoders for stored representations and missing keys. Removal and clear can
+now emit a decoder's default. If you need every mutation input, capture it
+where you perform the mutation.
+
+For `RealRxStorage` subclasses, `sendChange()` now requires named `keys` and
+`diagnostics` arguments. Pass `keys: null` to reread all observed keys after
+a successful backing-store refresh. Pass `diagnostics: null` to skip
+`KeysChangedEvent`.
 
 ### From 3.x to 4.0.0
 
