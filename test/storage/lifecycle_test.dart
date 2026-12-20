@@ -7,6 +7,122 @@ import '../fake_storage.dart';
 
 void main() {
   group('RxStorage lifecycle', () {
+    test('refresh invalidates all observers without logging key changes',
+        () async {
+      final adapter = FakeStorage(<String, Object?>{'count': 1});
+      final logger = _RecordingLogger();
+      final storage = _RefreshingRxStorage(adapter, logger);
+      addTearDown(storage.dispose);
+
+      final missing = StreamIterator(
+          storage.observe<int>('missing', (raw) => raw as int? ?? 42));
+      final entries = StreamIterator(storage.observeAll((_, raw) => raw));
+      addTearDown(missing.cancel);
+      addTearDown(entries.cancel);
+
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+      expect(await entries.moveNext(), isTrue);
+      expect(entries.current, <String, Object?>{'count': 1});
+
+      adapter.map = <String, Object?>{'count': 2};
+      await storage.refresh();
+
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+      expect(await entries.moveNext(), isTrue);
+      expect(entries.current, <String, Object?>{'count': 2});
+      expect(logger.events.whereType<OnDataStreamEvent<String, void>>(),
+          hasLength(2));
+      expect(
+          logger.events.whereType<KeysChangedEvent<String, void>>(), isEmpty);
+    });
+
+    test('reload rereads missing keys and retains change diagnostics',
+        () async {
+      final adapter =
+          FakeStorage(<String, Object?>{'count': 1, 'removed': true});
+      final logger = _RecordingReloadLogger();
+      final storage = FakeRxStorage(adapter, logger);
+      addTearDown(storage.dispose);
+
+      final missing = StreamIterator(
+          storage.observe<int>('missing', (raw) => raw as int? ?? 42));
+      addTearDown(missing.cancel);
+      expect(await missing.moveNext(), isTrue);
+      expect(missing.current, 42);
+
+      adapter.map = <String, Object?>{'count': 2};
+      await storage.reload();
+      // Reload queues diagnostics on an asynchronous stream.
+      await Future<void>(() {});
+
+      final diagnostics =
+          logger.events.whereType<KeysChangedEvent<String, void>>().single;
+      expect(
+        {for (final entry in diagnostics.keyAndValues) entry.key: entry.value},
+        <String, Object?>{'count': 2, 'removed': null},
+      );
+
+      final next = missing.moveNext();
+      await storage.dispose();
+      expect(await next, isTrue);
+      expect(missing.current, 42);
+    });
+
+    test('cancel stops delivery while a started decoder finishes', () async {
+      final storage = RxStorage<String, void>(InMemoryStorage<String>());
+      addTearDown(storage.dispose);
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final finished = Completer<void>();
+      var calls = 0;
+      final subscription = storage.observe<int>('key', (raw) async {
+        calls++;
+        started.complete();
+        await release.future;
+        finished.complete();
+        throw StateError('Decoder finished after cancellation');
+      }).listen(
+        (_) => fail('Cancelled subscription received data'),
+        onError: (Object error) => fail('Unexpected stream error: $error'),
+        onDone: () => fail('Cancelled subscription received done'),
+      );
+      addTearDown(subscription.cancel);
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      await started.future;
+      await storage.write<int>('key', 1, (value) => value);
+      await subscription.cancel();
+      await storage.dispose();
+      expect(finished.isCompleted, isFalse);
+      release.complete();
+      await finished.future;
+      expect(calls, 1);
+    });
+
+    test('adapter failure after writing does not trigger an observer read',
+        () async {
+      final adapter = _WriteThenFailStorage();
+      final storage = RxStorage<String, void>(adapter);
+      addTearDown(storage.dispose);
+      final observed = Completer<void>();
+      final output = expectLater(
+        storage.observe<int>('key', (raw) {
+          if (!observed.isCompleted) observed.complete();
+          return raw as int?;
+        }),
+        emitsInOrder(<Object?>[null, emitsDone]),
+      );
+      await observed.future;
+      await expectLater(storage.write<int>('key', 1, (value) => value),
+          throwsA(same(adapter.failure)));
+      expect(await storage.read<int>('key', (raw) => raw as int?), 1);
+      await storage.dispose();
+      await output;
+    });
+
     test('concurrent and repeated disposal runs external cleanup once',
         () async {
       var cleanups = 0;
@@ -247,6 +363,19 @@ void main() {
   });
 }
 
+final class _RefreshingRxStorage
+    extends RealRxStorage<String, void, FakeStorage> {
+  _RefreshingRxStorage(super.storageOrFuture, super.logger);
+
+  Future<void> refresh() async {
+    await useStorageWithHandlers(
+      (storage) => storage.reload(),
+      (_, __) => sendChange(keys: null, diagnostics: null),
+      null,
+    );
+  }
+}
+
 final class _ControlledReloadStorage extends FakeStorage {
   final started = Completer<void>();
   final result = Completer<Map<String, Object?>>();
@@ -272,4 +401,18 @@ final class _RecordingLogger implements RxStorageLogger<String, void> {
 
   @override
   void log(RxStorageLoggerEvent<String, void> event) => events.add(event);
+}
+
+final class _WriteThenFailStorage extends FakeStorage {
+  final failure = StateError('Adapter failed after writing');
+
+  _WriteThenFailStorage() : super({});
+
+  @override
+  Future<void> write<T extends Object>(
+      String key, T? value, Encoder<T?> encoder,
+      [void options]) async {
+    await super.write<T>(key, value, encoder, options);
+    throw failure;
+  }
 }

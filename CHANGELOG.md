@@ -1,3 +1,14 @@
+## 5.0.0
+
+- **Breaking**: `observe()` reads and decodes the stored representation after
+  every relevant notification, just as it does when listening starts. Removal
+  and clear can now emit the decoder's default for a missing key. Each listener
+  reads independently, so rapid mutations can skip intermediate values and
+  report the latest state more than once.
+- **Breaking for subclasses**: `sendChange()` takes required named `keys` and
+  `diagnostics` arguments. Use `keys: null` to invalidate every key and
+  `diagnostics: null` to skip the `KeysChangedEvent`.
+
 ## 4.0.0 - Oct 23, 2026
 
 ### Dependencies

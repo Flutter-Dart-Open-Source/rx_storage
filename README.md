@@ -28,7 +28,7 @@ Liked some of my work? Buy me a coffee (or more likely a beer).
 2. [Observing changes](#2-observing-changes)
 3. [Storage adapters and codecs](#3-storage-adapters-and-codecs)
 4. [Ordering and disposal](#4-ordering-and-disposal)
-5. [Migrating to 4.0.0](#5-migrating-to-400)
+5. [Migration](#5-migration)
 6. [Links and support](#6-links-and-support)
 
 ## 1. Getting started
@@ -84,26 +84,28 @@ Direct adapter changes and changes through other wrappers are not observed.
 
 ### 2.1. Observe one key
 
-`observe(key, decoder)` starts with a storage read, then receives changes for
-that key:
+`observe(key, decoder)` reads storage with the listener's decoder and options
+each time one of these triggers applies.
 
-| Trigger | Emitted value |
+| Trigger | Who reads the key |
 | --- | --- |
-| Listener subscribes | The stored value, passed through the decoder |
-| `write()` or `update()` succeeds | The value passed to the write, without decoding it again |
-| `remove()` succeeds | `null` |
-| `clear()` succeeds | `null` if the key appeared in the adapter's `readAll()` before clearing |
+| Listener subscribes | The new listener |
+| `write()` or `update()` succeeds | Each listener for that key |
+| `remove()` succeeds | Each listener for that key |
+| `clear()` succeeds | Every key listener, including listeners for missing keys |
 
-The initial decoder receives `null` for both missing keys and stored nulls.
-It can supply a default. Later mutation events bypass the decoder, so removal
-still emits `null`.
+The decoder receives `null` for both missing keys and stored nulls, including
+after removal. It can supply a default.
 
 - Use `containsKey()` to distinguish a missing key from a stored null, if the adapter retains nulls.
-- Read and decoding failures become stream errors. Incompatible mutation values
-  produce a `TypeError`. Null events are always valid.
-- Equal consecutive values are emitted. Use `.distinct()` to skip duplicates.
+- Read and decoding failures become stream errors. Mutations complete
+  independently of listener reads and decoding.
+- Each listener reads independently and processes notifications in order.
+  Reads reflect storage when they run, so a listener can skip intermediate
+  values or emit the same value more than once. Use `.distinct()` to skip
+  equal consecutive values.
 
-<img src="https://raw.githubusercontent.com/Flutter-Dart-Open-Source/rx_storage/master/screenshots/stream-timeline.png" width="720" alt="Stream timeline: subscribing to K1 triggers an initial read, followed by events for K1 changes only." />
+<img src="screenshots/stream-timeline.png" width="720" alt="Observing K1 reads and decodes on subscription, after a successful write to K1, and after clear. The unrelated K2 write appears only on the trigger timeline." />
 
 ### 2.2. Observe all entries
 
@@ -153,7 +155,25 @@ Started operations can finish without further notifications or logs. Repeated
 disposal shares one result and runs external cleanup at most once. Stored data
 and adapter resources remain. Do not use the wrapper afterward.
 
-## 5. Migrating to 4.0.0
+Existing listeners can drain buffered notifications and finish pending reads.
+Cancel a subscription to stop delivery. Reads and decoders already running
+can still finish.
+
+## 5. Migration
+
+### From 4.x to 5.0.0
+
+`observe()` now rereads storage after each relevant notification. Review
+decoders for stored representations and missing keys. Removal and clear can
+now emit a decoder's default. If you need every mutation input, capture it
+where you perform the mutation.
+
+For `RealRxStorage` subclasses, `sendChange()` now requires named `keys` and
+`diagnostics` arguments. Pass `keys: null` to reread all observed keys after
+a successful backing-store refresh. Pass `diagnostics: null` to skip
+`KeysChangedEvent`.
+
+### From 3.x to 4.0.0
 
 `readAll()` and `observeAll()` now require an `EntryDecoder<Key>` and produce
 decoded `Map<Key, Object?>` values. To keep the previous raw-value behavior,

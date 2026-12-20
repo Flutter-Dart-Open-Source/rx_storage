@@ -18,13 +18,11 @@ import '../util.dart';
 /// Default [RxStorage] implementation.
 base class RealRxStorage<Key extends Object, Options,
     S extends Storage<Key, Options>> implements RxStorage<Key, Options> {
-  static const _initialKeyValue = KeyAndValue<Object, Object>(
-      'rx_storage', 'Petrus Nguyen Thai Hoc <hoc081098@gmail.com>', String);
   static const _asyncQueueTimeout = Duration(seconds: 30);
 
-  /// Trigger subject
-  final _keyValuesSubject =
-      PublishSubject<Map<Key, KeyAndValue<Key, Object?>>>();
+  /// Null keys invalidate every observer. Diagnostics are only for logging.
+  final _changesSubject = PublishSubject<
+      ({Set<Key>? keys, List<KeyAndValue<Key, Object?>>? diagnostics})>();
 
   /// Write queue.
   /// Basic lock mechanism to prevent concurrent access to asynchronous code.
@@ -64,7 +62,7 @@ base class RealRxStorage<Key extends Object, Options,
       assert(_storage is! RxStorage<Key, Options>);
     }
 
-    _keyValuesSubject.disposedBy(_bag);
+    _changesSubject.disposedBy(_bag);
     logger?.let(_setupLogger);
   }
 
@@ -77,9 +75,10 @@ base class RealRxStorage<Key extends Object, Options,
       ..disposedBy(_bag)
       ..stream.listen(logger.log).disposedBy(_bag);
 
-    _keyValuesSubject
+    _changesSubject
+        .mapNotNull((change) => change.diagnostics)
         .map<RxStorageLoggerEvent<Key, Options>>(
-            (map) => KeysChangedEvent(map.toListOfKeyAndValues()))
+            (diagnostics) => KeysChangedEvent(diagnostics))
         .listen(_loggerEventController!.add)
         .disposedBy(_bag);
   }
@@ -149,7 +148,7 @@ base class RealRxStorage<Key extends Object, Options,
       (_, __) {
         final keyAndValue = KeyAndValue(key, value, T);
 
-        sendChange({key: keyAndValue});
+        sendChange(keys: [key], diagnostics: [keyAndValue]);
 
         if (_isLogEnabled) {
           _publishLog(WriteSuccessEvent(keyAndValue, options));
@@ -199,16 +198,26 @@ base class RealRxStorage<Key extends Object, Options,
     }
   }
 
-  /// Add changed map to subject to trigger.
+  /// Invalidates [keys]. Pass null to invalidate all keys.
+  ///
+  /// Pass [diagnostics] to include them in a [KeysChangedEvent], or null
+  /// to skip that event. Observers read their values from storage.
   @protected
   @nonVirtual
-  void sendChange(Map<Key, KeyAndValue<Key, Object?>> map) {
+  void sendChange({
+    required Iterable<Key>? keys,
+    required List<KeyAndValue<Key, Object?>>? diagnostics,
+  }) {
     if (_isDisposing) {
       return;
     }
 
     try {
-      _keyValuesSubject.add(map);
+      _changesSubject.add((
+        keys: keys == null ? null : Set.unmodifiable(keys),
+        diagnostics:
+            diagnostics == null ? null : List.unmodifiable(diagnostics),
+      ));
     } on StateError {
       assert(_debugAssertNotDisposed());
     }
@@ -298,13 +307,17 @@ base class RealRxStorage<Key extends Object, Options,
     assert(_debugAssertNotDisposed());
 
     return _enqueueWritingTask(this, () async {
+      // Keep the pre-clear key list for the existing KeysChangedEvent payload.
       final keys =
           (await _useStorage((s) => s.readAll((_, raw) => raw, options))).keys;
 
       return await useStorageWithHandlers(
         (s) => s.clear(options),
         (_, __) {
-          sendChange({for (final k in keys) k: KeyAndValue(k, null, Null)});
+          sendChange(
+            keys: null,
+            diagnostics: [for (final key in keys) KeyAndValue(key, null, Null)],
+          );
 
           if (_isLogEnabled) {
             _publishLog(ClearSuccessEvent(options));
@@ -328,7 +341,7 @@ base class RealRxStorage<Key extends Object, Options,
       return useStorageWithHandlers(
         (s) => s.remove(key, options),
         (_, __) {
-          sendChange({key: KeyAndValue(key, null, Null)});
+          sendChange(keys: [key], diagnostics: [KeyAndValue(key, null, Null)]);
 
           if (_isLogEnabled) {
             _publishLog(RemoveSuccessEvent(key, options));
@@ -395,16 +408,12 @@ base class RealRxStorage<Key extends Object, Options,
       [Options? options]) {
     assert(_debugAssertNotDisposed());
 
-    FutureOr<T?> convert(KeyAndValue<Object, Object?> entry) =>
-        identical(entry, _initialKeyValue)
-            ? _useStorage((s) => s.read<T>(key, decoder, options))
-            : entry.value as FutureOr<T?>;
-
-    final stream = _keyValuesSubject
+    final stream = _changesSubject
         .toSingleSubscriptionStream()
-        .mapNotNull<KeyAndValue<Object, Object?>>((map) => map[key])
-        .startWith(_initialKeyValue) // Dummy value to trigger initial load.
-        .asyncMap<T?>(convert);
+        .where((change) => change.keys?.contains(key) ?? true)
+        .mapTo<void>(null)
+        .startWith(null)
+        .asyncMap((_) => _useStorage((s) => s.read<T>(key, decoder, options)));
 
     return _isLogEnabled
         ? stream.doOn(
@@ -424,7 +433,7 @@ base class RealRxStorage<Key extends Object, Options,
       [Options? options]) {
     assert(_debugAssertNotDisposed());
 
-    return _keyValuesSubject
+    return _changesSubject
         .toSingleSubscriptionStream()
         .mapTo<void>(null)
         .startWith(null)
