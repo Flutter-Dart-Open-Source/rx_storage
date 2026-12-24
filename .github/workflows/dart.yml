@@ -55,6 +55,6 @@ jobs:
       - name: Format coverage
         run: dart pub global run coverage:format_coverage --lcov --in=coverage.json --out=lcov.info --report-on=lib
 
-      - uses: codecov/codecov-action@v7.1.1
+      - uses: codecov/codecov-action@v7.2.0
         with:
           fail_ci_if_error: false
